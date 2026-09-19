@@ -376,10 +376,13 @@ def run(config_path: Path) -> dict[str, object]:
 
 def paired_parametric_regression(config, seed, arrays, record) -> list[dict]:
     """Paired comparisons on the QML subsample and the six quantum features:
-    SVR(rbf) vs QSVR (kernel pair) and MLPRegressor vs VQR (parametric pair)."""
+    SVR(rbf) vs QSVR (kernel pair) and MLPRegressor vs VQR (parametric pair).
+    MLP and VQR share the SAME bounded target protocol: MinMaxScaler(-1, 1)
+    on the log target, inverted before reporting. All predictions handed to
+    record() are in log-space, matching the QSVR convention."""
     from sklearn.neural_network import MLPRegressor
     from sklearn.svm import SVR as SkSVR
-    from sklearn.preprocessing import MinMaxScaler
+    from sklearn.preprocessing import MinMaxScaler, StandardScaler
     from qiskit.circuit.library import RealAmplitudes, ZZFeatureMap
     from qiskit_machine_learning.optimizers import COBYLA
     from qiskit_machine_learning.algorithms import VQR
@@ -390,6 +393,12 @@ def paired_parametric_regression(config, seed, arrays, record) -> list[dict]:
     x = {s: arrays[s][features].to_numpy() for s in arrays}
     y = {s: arrays[s]["target_log1p"].to_numpy() for s in arrays}
 
+    # --- shared bounded target protocol for the parametric pair ---
+    target_scaler = MinMaxScaler(feature_range=(-1.0, 1.0))
+    y_train_scaled = target_scaler.fit_transform(
+        y["train"].reshape(-1, 1)).ravel()
+
+    # --- paired classical kernel: SVR(rbf) on the same 6 features ---
     paired_svr = SkSVR(kernel="rbf", C=1.0, epsilon=0.1)
     paired_svr.fit(x["train"], y["train"])
     for split in ["validation", "test"]:
@@ -399,44 +408,42 @@ def paired_parametric_regression(config, seed, arrays, record) -> list[dict]:
                      "split": split, "n": int(len(y[split])),
                      **regression_metrics(y[split], prediction)})
 
-    from sklearn.preprocessing import StandardScaler
-    mlp_scaler = StandardScaler()
-    xs_scaled = {"train": mlp_scaler.fit_transform(x["train"])}
-    for split in ["validation", "test"]:
-        xs_scaled[split] = mlp_scaler.transform(x[split])
+    # --- paired classical parametric: MLP on the same bounded target ---
+    mlp_scaler = StandardScaler().fit(x["train"])
     mlp = MLPRegressor(hidden_layer_sizes=(8, 4), max_iter=3000,
                        early_stopping=False, random_state=seed)
-    mlp.fit(xs_scaled["train"], y["train"])
+    mlp.fit(mlp_scaler.transform(x["train"]), y_train_scaled)
     for split in ["validation", "test"]:
-        prediction = mlp.predict(xs_scaled[split])
+        pred_scaled = mlp.predict(mlp_scaler.transform(x[split])).reshape(-1, 1)
+        pred_scaled = np.clip(pred_scaled, -1.0, 1.0)  # bounded like the VQR circuit output
+        prediction = target_scaler.inverse_transform(pred_scaled).ravel()
+        prediction = np.log1p(np.clip(prediction, 0.0, None))  # back to log-space
         record("mlp_paired_6feat", "classical", split, arrays[split], prediction)
         rows.append({"model": "mlp_paired_6feat", "condition": "classical",
                      "split": split, "n": int(len(y[split])),
                      **regression_metrics(y[split], prediction)})
 
+    # --- quantum parametric: VQR on the same bounded target ---
     algorithm_globals.random_seed = seed
     feature_map = ZZFeatureMap(feature_dimension=len(features),
                                reps=config["quantum"]["feature_map"]["reps"],
                                entanglement=config["quantum"]["feature_map"]["entanglement"])
     ansatz = RealAmplitudes(len(features), reps=1, entanglement="linear")
-    target_scaler = MinMaxScaler(feature_range=(-1.0, 1.0))  # VQR output is in [-1,1]
-    y_train_scaled = target_scaler.fit_transform(y["train"].reshape(-1, 1)).ravel()
     input_scaler = MinMaxScaler(feature_range=(0.0, np.pi))
     input_scaler.fit(x["train"])
     xs = {s: input_scaler.transform(x[s]) for s in x}
     vqr = VQR(feature_map=feature_map, ansatz=ansatz,
-              optimizer=COBYLA(maxiter=config["quantum"].get("vqr", {}).get("maxiter", 30)),
-              loss="squared_error")
+              optimizer=COBYLA(maxiter=30), loss="squared_error")
     vqr.fit(xs["train"], y_train_scaled)
     for split in ["validation", "test"]:
-        pred_scaled = np.asarray(vqr.predict(xs[split])).ravel()
-        prediction = target_scaler.inverse_transform(pred_scaled.reshape(-1, 1)).ravel()
+        pred_scaled = np.asarray(vqr.predict(xs[split])).ravel().reshape(-1, 1)
+        prediction = target_scaler.inverse_transform(pred_scaled).ravel()
+        prediction = np.log1p(np.clip(prediction, 0.0, None))  # back to log-space
         record("VQR", "ideal", split, arrays[split], prediction)
         rows.append({"model": "VQR", "condition": "ideal", "split": split,
                      "n": int(len(y[split])),
                      **regression_metrics(y[split], prediction)})
     return rows
-
 
 def decision_metrics(predictions: pd.DataFrame, thresholds: list[int]) -> pd.DataFrame:
     """Threshold-time decision metrics per model, test split, with/without station 50."""

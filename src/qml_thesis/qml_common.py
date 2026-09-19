@@ -1,6 +1,7 @@
 """Local-only classical and QML comparison on frozen inferred-state data."""
 
 from __future__ import annotations
+from .common_io import _temporal_quantiles
 
 from datetime import datetime, timezone
 import hashlib
@@ -86,7 +87,7 @@ def supervised_qml_sample(frame: pd.DataFrame, counts: dict[str, int],
         for label in sorted(part[label_column].unique()):
             group = part[part[label_column] == label]
             for _, station_group in group.groupby("station_id", sort=False):
-                quota = max(1, count_per_class // station_group["station_id"].nunique())
+                quota = max(1, count_per_class // part["station_id"].nunique())
                 selected.extend(_temporal_quantiles(station_group, quota))
     return frame.loc[sorted(set(selected))]
 

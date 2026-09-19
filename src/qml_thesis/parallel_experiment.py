@@ -25,7 +25,7 @@ from sklearn.svm import SVC
 from xgboost import XGBClassifier
 
 from .common_io import assign_temporal_split
-from .qml_common import label_free_sample, supervised_qml_sample
+from .qml_common import label_free_sample, supervised_qml_sample, LABEL_MAP
 
 CLASS_MERGE = {
     "idle_ready": "idle_ready",
@@ -85,8 +85,16 @@ def kernel_kmeans(kernel_matrix: np.ndarray, k: int, seed: int,
                 labels = new_labels
                 break
             labels = new_labels
-        objective = float(np.sum(diag - 2.0 * (kernel_matrix @ np.eye(k)[labels]
-                     / np.maximum(np.bincount(labels, minlength=k), 1)[labels])))
+        one_hot_final = np.zeros((n, k))
+        one_hot_final[np.arange(n), labels] = 1.0
+        counts_final = one_hot_final.sum(axis=0)
+        counts_final[counts_final == 0] = 1.0
+        cross_final = kernel_matrix @ one_hot_final          # (n, k)
+        inner_final = one_hot_final.T @ (kernel_matrix @ one_hot_final)  # (k, k)
+        objective = float(
+            np.sum(diag)
+            - 2.0 * np.sum(cross_final[np.arange(n), labels] / counts_final[labels])
+            + np.sum(inner_final.diagonal() / counts_final ** 2))
         if objective < best_objective:
             best_objective, best_labels = objective, labels.copy()
     return best_labels
@@ -174,6 +182,9 @@ def supervised_row(config: dict, seed: int) -> list[dict]:
     frame["target"] = frame["state_4"].map(LABEL_MAP)
     counts = config["sampling"]["supervised_per_class"]
     sample = supervised_qml_sample(frame, counts)
+    label_names = sorted(LABEL_MAP, key=LABEL_MAP.get)   # index -> state name
+    sample = sample.copy()
+    sample["y"] = sample["state_4"].map(LABEL_MAP).astype(int)
     features = config["features"]["energy"]
 
     scaler = MinMaxScaler(feature_range=(0.0, np.pi))
@@ -181,7 +192,7 @@ def supervised_row(config: dict, seed: int) -> list[dict]:
     scaler.fit(train[features].to_numpy())
     encoded = {split: scaler.transform(part[features].to_numpy())
                for split, part in sample.groupby("split")}
-    truth = {split: part["state_4"].to_numpy() for split, part in sample.groupby("split")}
+    truth = {split: part["y"].to_numpy() for split, part in sample.groupby("split")}
 
     classical = {
         "logistic_regression": LogisticRegression(max_iter=2000, class_weight="balanced"),
@@ -205,7 +216,7 @@ def supervised_row(config: dict, seed: int) -> list[dict]:
     feature_map = ZZFeatureMap(feature_dimension=len(features), reps=2, entanglement="linear")
     kernel = quantum_kernel(feature_map, "ideal", None, seed)
     kernel = kernel[0] if isinstance(kernel, tuple) else kernel
-    qsvc = QSVC(kernel=kernel)
+    qsvc = QSVC(quantum_kernel=kernel)
     qsvc.fit(encoded["train"], truth["train"])
     for split in ["validation", "test"]:
         prediction = qsvc.predict(encoded[split])
