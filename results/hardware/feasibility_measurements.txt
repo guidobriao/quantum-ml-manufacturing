@@ -1,0 +1,19 @@
+=== CIRCUIT INVENTORY (feature map) ===
+qubits: 6 | trainable params in map: 0
+ideal: depth 25 | gates 54
+FakeJakartaV2-transpiled: depth 36 | gates 69
+kernel circuit = 2x feature map + inverse (ComputeUncompute)
+
+=== KERNEL PERTURBATION + QSVC PER CONDITION (pilot workload, train 54 x test 27) ===
+ideal (shots=None): QSVC acc=0.3333 macroF1=0.3177
+finite_shots (shots=256): QSVC acc=0.4074 macroF1=0.3720
+    relative Frobenius error vs ideal (train): 0.1008
+finite_shots (shots=1024): QSVC acc=0.3704 macroF1=0.3500
+    relative Frobenius error vs ideal (train): 0.0300
+noisy (shots=1024): QSVC acc=0.4074 macroF1=0.3795
+    relative Frobenius error vs ideal (train): 0.2669
+
+=== WORKLOAD COUNTS (measured) ===
+supervised pilot: train kernel 54x54=2916 + test 27x54=1458 = 4374 circuits
+full Gram (unsupervised row): 400x400 = 160000 entries, 80000 unique by symmetry
+regression kernel (validation-only): 281x315 approx 88.5k entries
